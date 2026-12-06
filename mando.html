@@ -95,7 +95,6 @@ input{ width:100%; font-size:17px; padding:11px 12px; border-radius:8px; border:
     <button class="sbtn" id="bCenter">CENTRAR</button>
     <button class="sbtn" id="bInvert" title="Invertir la dirección">⇄</button>
     <button class="sbtn" id="bPitch" title="Invertir acelerador y freno">↕</button>
-    <button class="sbtn" id="bSens" title="Sensibilidad de la dirección">NORMAL</button>
     <button class="sbtn hand" id="bHand">MANO</button>
   </div>
   <div class="zones">
@@ -127,10 +126,6 @@ let client=null, prefix='iessanje/lemans', lastGame=-1e9, gameMsg='';
 const st={steer:0, gas:0, brake:0, hand:false};
 let rawAngle=0, center=0, invert=false, hasSensor=false;
 let rawPitch=0, centerPitch=0, invertPitch=false, needCal=false;
-let gx=0, gy=0, gz=0, gInit=false;            // gravedad filtrada: quita el temblor de la mano
-// Sensibilidad: grados de inclinación lateral para girar a tope
-const SENS=[['SUAVE',48],['NORMAL',35],['VIVA',26]];
-let sens=1; try{ const v=localStorage.getItem('mando-sanje-sens'); if(v!==null && +v>=0 && +v<SENS.length) sens=+v; }catch(e){}
 const touch={gas:0, brake:0};
 try{ invert = localStorage.getItem('mando-sanje-inv')==='1'; invertPitch = localStorage.getItem('mando-sanje-invp')==='1'; }catch(e){}
 
@@ -178,22 +173,18 @@ function onMotion(e){
   const g=e.accelerationIncludingGravity; if(!g || g.x==null) return;
   hasSensor=true;
   const ang=((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0)*Math.PI/180;
-  const k = isIOS ? -1 : 1;                    // en iPhone los ejes vienen con el signo contrario
-  let sx = k*(g.x*Math.cos(ang) - g.y*Math.sin(ang));
-  let sy = k*(g.x*Math.sin(ang) + g.y*Math.cos(ang));
-  let sz = k*(g.z||0);
-  if(!gInit){ gx=sx; gy=sy; gz=sz; gInit=true; }
-  gx+=(sx-gx)*.3; gy+=(sy-gy)*.3; gz+=(sz-gz)*.3;
-  // Dirección: cuánto se levanta un extremo del móvil respecto a la horizontal.
-  // No depende de lo inclinado que esté hacia delante, así que acelerar no la vuelve más sensible.
-  rawAngle = Math.atan2(-gx, Math.hypot(gy,gz))*180/Math.PI;
-  // Acelerador y freno: giro alrededor del eje largo. Girar el volante no lo cambia.
-  rawPitch = Math.atan2(gz, gy)*180/Math.PI;
+  const sx = g.x*Math.cos(ang) - g.y*Math.sin(ang);
+  const sy = g.x*Math.sin(ang) + g.y*Math.cos(ang);
+  let a = Math.atan2(-sx, sy)*180/Math.PI;     // grados; en iPhone el signo viene al revés
+  if(isIOS) a = Math.atan2(sx, -sy)*180/Math.PI;
+  rawAngle = a;
+  // Inclinación adelante/atrás: cuánto mira la pantalla hacia el cielo (componente z de la gravedad)
+  let pz = Math.atan2(g.z||0, Math.hypot(sx,sy))*180/Math.PI;
+  if(isIOS) pz = -pz;                          // en iPhone los ejes vienen con el signo contrario
+  rawPitch = pz;
   if(needCal){ needCal=false; center=rawAngle; centerPitch=rawPitch; }
 }
 $('bCenter').addEventListener('click',()=>{ center=rawAngle; centerPitch=rawPitch; vib(40); });
-$('bSens').textContent=SENS[sens][0];
-$('bSens').addEventListener('click',()=>{ sens=(sens+1)%SENS.length; $('bSens').textContent=SENS[sens][0]; try{ localStorage.setItem('mando-sanje-sens',sens); }catch(e){} vib(40); });
 $('bPitch').addEventListener('click',()=>{ invertPitch=!invertPitch; try{ localStorage.setItem('mando-sanje-invp',invertPitch?'1':'0'); }catch(e){} vib(40); });
 $('bInvert').addEventListener('click',()=>{ invert=!invert; try{ localStorage.setItem('mando-sanje-inv',invert?'1':'0'); }catch(e){} vib(40); });
 
@@ -224,9 +215,8 @@ setInterval(()=>{
   else if(hasSensor){
     let d=rawAngle-center; if(d>180) d-=360; if(d<-180) d+=360;
     if(invert) d=-d;
-    // Zona muerta de 3° y curva progresiva: suave cerca del centro, a tope en los extremos
-    const MAX=SENS[sens][1], DZ=3, a=Math.abs(d);
-    st.steer = a<DZ ? 0 : Math.sign(d)*Math.pow(clamp((a-DZ)/(MAX-DZ),0,1),1.3);
+    const MAX=35, DZ=2.5;
+    st.steer = Math.abs(d)<DZ ? 0 : clamp((d-Math.sign(d)*DZ)/(MAX-DZ),-1,1);
   } else st.steer=0;
   // Pedales: el mayor entre la inclinación y el botón táctil
   let tiltGas=0, tiltBrake=0;
